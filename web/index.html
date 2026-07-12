@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stream Service - Validación</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:20px; }
+  h1 { font-size:18px; color:#0f0; }
+  .row { display:flex; gap:10px; margin:10px 0; align-items:center; flex-wrap:wrap; }
+  video { width:100%; max-width:720px; background:#000; border:2px solid #333; }
+  button, select { padding:8px 14px; font-size:14px; cursor:pointer; }
+  #status { font-family: monospace; background:#000; color:#0f0; padding:10px; white-space:pre-wrap; }
+  .live-badge { background:#c00; color:#fff; padding:2px 8px; border-radius:4px; font-size:12px; }
+</style>
+</head>
+<body>
+  <h1>🎥 Stream Service — validación local</h1>
+
+  <div class="row">
+    <label>Cámara:</label>
+    <select id="cameraSelect"></select>
+    <button id="btnStart">▶ Start</button>
+    <button id="btnStop">⏹ Stop</button>
+    <button id="btnSwitch">🔁 Cambiar cámara</button>
+    <button id="btnLive"><span class="live-badge">LIVE</span></button>
+  </div>
+
+  <video id="video" controls autoplay muted playsinline></video>
+
+  <h3>Estado</h3>
+  <pre id="status">-</pre>
+
+<script>
+const API = '';
+const video = document.getElementById('video');
+const cameraSelect = document.getElementById('cameraSelect');
+const statusEl = document.getElementById('status');
+let hls = null;
+
+async function loadCameras() {
+  const res = await fetch(API + '/api/cameras');
+  const cams = await res.json();
+  cameraSelect.innerHTML = '';
+  (cams || []).forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = `${c.name} (${c.device})`;
+    cameraSelect.appendChild(opt);
+  });
+}
+
+function playStream() {
+  const src = '/hls/playlist.m3u8';
+  if (Hls.isSupported()) {
+    if (hls) hls.destroy();
+    hls = new Hls({
+      liveSyncDurationCount: 3,
+      manifestLoadingMaxRetry: 10,
+      manifestLoadingRetryDelay: 1000,
+      levelLoadingMaxRetry: 10,
+      levelLoadingRetryDelay: 1000,
+    });
+    hls.loadSource(src);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      console.log('[hls] manifest OK, arrancando reproducción');
+      video.play().catch(e => console.warn('[hls] autoplay bloqueado:', e));
+    });
+    hls.on(Hls.Events.ERROR, (event, data) => {
+      console.error('[hls] error:', data.type, data.details, data);
+      statusEl.textContent = 'hls.js error: ' + data.type + ' / ' + data.details;
+      if (data.fatal) {
+        switch (data.type) {
+          case Hls.ErrorTypes.NETWORK_ERROR:
+            // Playlist probably didn't exist yet (ffmpeg still writing the
+            // first segment) — wait a bit and try loading again.
+            console.log('[hls] reintentando en 2s...');
+            setTimeout(() => hls.loadSource(src), 2000);
+            break;
+          case Hls.ErrorTypes.MEDIA_ERROR:
+            hls.recoverMediaError();
+            break;
+          default:
+            playStream(); // full restart as last resort
+            break;
+        }
+      }
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = src;
+    video.play();
+  } else {
+    console.error('[hls] este navegador no soporta HLS ni MSE');
+  }
+}
+
+async function refreshStatus() {
+  const res = await fetch(API + '/api/stream/status');
+  const st = await res.json();
+  statusEl.textContent = JSON.stringify(st, null, 2);
+  return st;
+}
+
+document.getElementById('btnStart').onclick = async () => {
+  const camera_id = cameraSelect.value;
+  await fetch(API + '/api/stream/start', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ camera_id })
+  });
+  await refreshStatus();
+  setTimeout(playStream, 2000); // give ffmpeg a moment to write the first segments
+};
+
+document.getElementById('btnStop').onclick = async () => {
+  await fetch(API + '/api/stream/stop', { method:'POST' });
+  if (hls) { hls.destroy(); hls = null; }
+  video.pause();
+  video.removeAttribute('src');
+  await refreshStatus();
+};
+
+document.getElementById('btnSwitch').onclick = async () => {
+  const camera_id = cameraSelect.value;
+  await fetch(API + '/api/stream/switch', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ camera_id })
+  });
+  await refreshStatus();
+  setTimeout(playStream, 2000);
+};
+
+document.getElementById('btnLive').onclick = () => {
+  if (video.seekable.length > 0) {
+    video.currentTime = video.seekable.end(video.seekable.length - 1);
+  }
+};
+
+loadCameras();
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

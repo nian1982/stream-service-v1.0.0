@@ -1,0 +1,4 @@
+data/hls/*
+data/recordings/*
+!data/hls/.gitkeep
+!data/recordings/.gitkeep
